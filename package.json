@@ -1,0 +1,20 @@
+{
+  "name": "baba-angrez-server",
+  "version": "1.0.0",
+  "description": "English Seekho - Baba Angrez: small proxy server that keeps the Gemini API key off the phone",
+  "main": "server.js",
+  "type": "commonjs",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6"
+  }
+}
