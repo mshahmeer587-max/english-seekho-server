@@ -1,0 +1,26 @@
+# English Seekho - Baba Angrez server on Netlify Functions (Free plan)
+
+[build]
+  # no build step: only the functions are deployed
+  command = ""
+  publish = "public"
+  functions = "netlify/functions"
+
+[functions]
+  # bundles netlify/lib/baba.js into every function
+  node_bundler = "esbuild"
+
+# /api/chat   -> netlify/functions/chat.js
+# /api/ustaad -> netlify/functions/ustaad.js
+# /api/photo  -> netlify/functions/photo.js
+# /api/health -> netlify/functions/health.js
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/:splat"
+  status = 200
+
+# /health also works (same as /api/health)
+[[redirects]]
+  from = "/health"
+  to = "/.netlify/functions/health"
+  status = 200
