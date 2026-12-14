@@ -9,9 +9,9 @@
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 // Netlify Free plan stops a function after 10 seconds.
-// We stop asking Gemini well before that (8.5 s), so the app ALWAYS gets
+// We stop asking Gemini well before that (7 s), so the app ALWAYS gets
 // an answer (or a clear error) and never the Netlify timeout page.
-const TIME_BUDGET_MS = 8500;
+const TIME_BUDGET_MS = 7000;
 
 // Short answers come faster
 const MAX_TOKENS = 300;
@@ -149,6 +149,11 @@ function rateLimited(event) {
 // or { body } with the parsed JSON body.
 function readRequest(event) {
   if (event.httpMethod === 'OPTIONS') return { response: json(204, '') };
+  // KEEP-WARM: the app sends GET ...?warm=1 when it opens, so this function
+  // is already awake (no cold start) when the first real message comes.
+  if (event.httpMethod === 'GET' && (event.queryStringParameters || {}).warm) {
+    return { response: json(200, { ok: true, warm: true }) };
+  }
   if (event.httpMethod !== 'POST') return { response: json(405, { error: 'method_not_allowed' }) };
   if (rateLimited(event)) {
     return { response: json(429, { error: 'rate_limited' }, { 'Retry-After': '60' }) };
@@ -164,6 +169,40 @@ function readRequest(event) {
 }
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+// ------------------------------------------------------------
+// FAST-PATH: a plain greeting ("hi", "hello", "salam", ...) is answered
+// at once, WITHOUT calling Gemini (0 seconds).
+// ------------------------------------------------------------
+const GREETINGS = new Set([
+  'hi', 'hii', 'hiii', 'hello', 'helo', 'hey', 'hy', 'hlo',
+  'salam', 'salaam', 'slam', 'assalam', 'asalam', 'aoa',
+  'assalamualaikum', 'asalamualaikum', 'assalamoalaikum', 'asalamoalaikum',
+  'assalamualikum', 'assalamalaikum', 'salamalaikum', 'salamualaikum',
+  'سلام', 'السلامعلیکم', 'اسلامعلیکم', 'السلامعليكم', 'ہیلو', 'ہائے',
+]);
+
+function isGreeting(text) {
+  // lower case, no spaces / dashes / punctuation / emojis
+  const t = String(text || '')
+    .toLowerCase()
+    .replace(/[\s\-_.,!?؟۔،'"`~*()]+/g, '')
+    .replace(/[^\p{L}\p{N}]/gu, '')
+    .replace(/(babaangrez|babajee|babaji|baba|بابا)$/u, ''); // "hi baba"
+  return t.length > 0 && t.length <= 20 && GREETINGS.has(t);
+}
+
+const GREETING_REPLY = {
+  message: 'Assalam-o-Alaikum beta! Kya haal hai? English seekhne ke liye koi jumla likhein. 🌟',
+  urdu: 'السلام علیکم بیٹا! کیا حال ہے؟ انگریزی سیکھنے کے لیے کوئی جملہ لکھیں۔',
+  english: 'Hello my child! How are you? Write a sentence to learn English.',
+  result: 'none',
+};
+
+// Same shape as a Gemini answer, so the app reads it like any other reply
+function geminiShaped(obj) {
+  return JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(obj) }] } }] });
+}
 
 // ------------------------------------------------------------
 // GEMINI CALL: try the models one by one, inside the time budget
@@ -320,6 +359,12 @@ async function ustaad(b) {
   }
   if (!contents.length) return json(400, { error: 'message_missing' });
 
+  // FAST-PATH: "hi" / "hello" / "salam" -> instant answer, no Gemini
+  const lastMsg = contents[contents.length - 1];
+  if (lastMsg.role === 'user' && isGreeting(lastMsg.parts[0].text)) {
+    return json(200, geminiShaped(GREETING_REPLY));
+  }
+
   const r = await askGemini((low) => ({
     systemInstruction: { parts: [{ text: USTAAD_PROMPT }] },
     contents,
@@ -363,4 +408,4 @@ function makeHandler(feature) {
   };
 }
 
-module.exports = { makeHandler, chat, ustaad, photo, json };
+module.exports = { makeHandler, chat, ustaad, photo, json, isGreeting };
