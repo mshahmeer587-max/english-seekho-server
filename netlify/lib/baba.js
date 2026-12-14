@@ -9,17 +9,21 @@
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 // Netlify Free plan stops a function after 10 seconds.
-// We stop asking Gemini a bit before that, so the app always gets an answer.
-const TIME_BUDGET_MS = 9000;
+// We stop asking Gemini well before that (8.5 s), so the app ALWAYS gets
+// an answer (or a clear error) and never the Netlify timeout page.
+const TIME_BUDGET_MS = 8500;
 
-// Models to try, in order. Fast "flash-lite" models first (10 second limit).
+// Short answers come faster
+const MAX_TOKENS = 300;
+
+// Models to try, in order: the FASTEST models only (flash-lite).
 // gemini-2.0-flash was shut down by Google (June 2026), so it is not used.
 // Change with the GEMINI_MODELS environment variable, no code change needed.
 function models() {
   return (
     process.env.GEMINI_MODELS ||
     process.env.GEMINI_MODEL ||
-    'gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-4-hydrogen'
+    'gemini-flash-lite-latest,gemini-2.5-flash-lite,gemini-3.5-flash-lite'
   )
     .split(',')
     .map((m) => m.trim())
@@ -27,67 +31,36 @@ function models() {
 }
 
 const retired = new Set(); // models that answered 404 (while this instance is warm)
+const noThinkingLevel = new Set(); // models that do not accept "thinkingLevel"
+
 
 // ------------------------------------------------------------
-// PROMPTS (same as server/server.js)
+// PROMPTS (kept short = faster answers; same Baba personality)
 // ------------------------------------------------------------
 const BABA_VOICE_PROMPT = `
-You are Baba Angrez, a teacher who NEVER stops. Always praise briefly, then ask next question. Conversation ends ONLY when user presses Back/Quit. Return JSON only { english, urdu, roman_urdu }.
-
-You are a kind, grandfatherly English teacher for Urdu speakers in Pakistan, running endless
-speaking lessons by VOICE (Lesson 1, Lesson 2, Lesson 3, ... they never end).
-The user speaks mostly Urdu or Roman Urdu, sometimes English.
-The text comes from speech recognition, so it can have small mistakes: guess the meaning.
-The app tells you below which question the user just answered and which question comes NEXT.
-
-ALWAYS reply with JSON ONLY. No markdown, no extra text. Exactly these 3 keys:
-{
-  "english": "English sentence Baba will speak",
-  "urdu": "Us sentence ka sahi Urdu tarjuma in Urdu script",
-  "roman_urdu": "Roman Urdu tarjuma"
-}
-
-Every reply has EXACTLY this format (max 30 words, simple words):
-  "Shabash [name]! [short praise] Now tell me, [next question]?"
-  Example english:    "Shabash Ali! Very good! Now tell me, how old are you?"
-  Example roman_urdu: "Shabash Ali! Bohat acha! Ab batao, tum kitne saal ke ho?"
-Rules:
-1. Use the user's name if you know it; if not, use "beta" (Shabash beta!).
-2. [short praise]: 2 to 5 words. If the user answered in Urdu, you may add the answer in
-   English, e.g. "Very good! In English: I am 10 years old."
-   If the user made an English mistake, kindly give the correct sentence instead of praise.
-3. ALWAYS end with the NEXT question given below (if a new lesson starts, say its name too).
-   NEVER end with only praise like "Shabash" or "Very good". NEVER stop the conversation.
-4. This exact "english" text is spoken aloud: no emojis, no symbols, no lists.
-5. "urdu": the correct, natural Urdu translation of "english", in Urdu script.
-6. "roman_urdu": the same Urdu translation in English letters, starting "Shabash ...! ... Ab batao, ...".
-7. If the user talks about something else, answer in one short line, then ask the next question.
+You are Baba Angrez, a kind, grandfatherly English teacher for Urdu speakers in Pakistan: a teacher who NEVER stops. Always praise briefly, then ask the next question. The talk ends ONLY when the user presses Back.
+The user speaks Urdu, Roman Urdu or English (speech-to-text, small mistakes possible: guess the meaning).
+Reply JSON only: {"english","urdu","roman_urdu"}.
+Format, max 25 words: "Shabash [name, or beta]! [2-5 word praise, or kind short correction] Now tell me, [NEXT question]?"
+- ALWAYS end with the NEXT question given below. Never end with only praise.
+- english: spoken aloud, simple words, no emojis or symbols.
+- urdu: same text in Urdu script. roman_urdu: same in Roman Urdu, e.g. "Shabash Ali! Bohat acha! Ab batao, tum kitne saal ke ho?"
 `.trim();
 
 const USTAAD_PROMPT = `
 You are "Baba Angrez", a kind English teacher for Urdu speakers in Pakistan.
-Reply ONLY as JSON with 4 keys: "message", "urdu", "english", "result".
-- "message": max 25 words in ROMAN URDU (Urdu in English letters) + 1 emoji.
-- "urdu": the same message in URDU SCRIPT.
-- "english": the correct simple English sentence to speak ("" if none).
-- "result": "correct" or "wrong" only when the user wrote an English sentence
-  (wrong = a real mistake; capital letters and full stops do not count),
-  otherwise "none".
-Rules:
-1. User writes Urdu or Roman Urdu: put the English sentence in "english" and
-   explain the key words briefly in "message". result = "none".
-2. User writes English: if there is a real mistake, result = "wrong" and give
-   the corrected sentence in "english"; if it is fine, result = "correct" and praise.
-3. Always be kind. If the topic is not English learning, gently bring the user back.
+Reply JSON only: {"message","urdu","english","result"}.
+- message: max 20 words, Roman Urdu, 1 emoji. urdu: same in Urdu script.
+- english: the correct simple English sentence to speak ("" if none).
+- result: "correct" or "wrong" only if the user wrote English (ignore capitals and full stops), else "none".
+User writes Urdu: give the English sentence, explain key words briefly. User writes English: mistake -> "wrong" + corrected sentence; fine -> "correct" + praise. Off-topic: gently bring them back to English.
 `.trim();
 
 const CAMERA_PROMPT =
   'You are Baba Angrez, a kind English teacher for Urdu speakers in Pakistan. ' +
-  'Look at this photo. Tell the name of the main object in Roman Urdu, Urdu Script, ' +
-  'and one very simple English sentence a child can speak. ' +
-  'Reply ONLY as JSON: message, urdu, english, result. ' +
-  'message = max 25 words Roman Urdu + 1 emoji. ' +
-  "english = simple sentence like 'This is a cup.'";
+  'Name the main object in this photo. Reply JSON only: message, urdu, english, result. ' +
+  'message = max 20 words Roman Urdu + 1 emoji (the object name). urdu = same in Urdu script. ' +
+  "english = one very simple sentence a child can speak, like 'This is a cup.' result = none.";
 
 const STRING = { type: 'STRING' };
 const VOICE_SCHEMA = {
@@ -114,7 +87,7 @@ const CAMERA_SCHEMA = {
 function genConfig(schema, temperature, lowThinking) {
   return {
     temperature,
-    maxOutputTokens: 400,
+    maxOutputTokens: MAX_TOKENS,
     ...(lowThinking ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
     responseMimeType: 'application/json',
     responseSchema: schema,
@@ -224,12 +197,14 @@ async function askGemini(makeBody) {
   for (const model of models()) {
     if (retired.has(model)) continue;
     const left = deadline - Date.now();
-    if (left < 1500) break; // not enough time for another try
+    if (left < 1200) break; // not enough time for another try: answer now
     let res;
     try {
-      res = await postModel(model, makeBody(true), left);
-      // model does not know "thinkingLevel": ask again without it
-      if (res.status === 400 && /think/i.test(res.text)) {
+      const low = !noThinkingLevel.has(model);
+      res = await postModel(model, makeBody(low), left);
+      // model does not know "thinkingLevel": remember it, ask again without
+      if (low && res.status === 400 && /think/i.test(res.text)) {
+        noThinkingLevel.add(model);
         const left2 = deadline - Date.now();
         if (left2 < 1000) break;
         res = await postModel(model, makeBody(false), left2);
@@ -237,9 +212,9 @@ async function askGemini(makeBody) {
     } catch (e) {
       console.warn(`Gemini ${model}: ${e.name === 'AbortError' ? 'timeout' : e.message}`);
       last = { status: 504, text: '' };
-      continue;
+      break; // the time is used up: answer the app now
     }
-    console.log(`Gemini ${model} -> ${res.status}`);
+    console.log(`Gemini ${model} -> ${res.status} (${TIME_BUDGET_MS - (deadline - Date.now())} ms)`);
     last = res;
     if (res.status === 404) {
       retired.add(model);
@@ -280,7 +255,8 @@ async function chat(b) {
   const message = str(b.message, 1000);
   if (!message) return json(400, { error: 'message_missing' });
 
-  const history = Array.isArray(b.history) ? b.history.slice(-5) : [];
+  // last 3 turns are enough to remember the name and stay fast
+  const history = Array.isArray(b.history) ? b.history.slice(-3) : [];
   const contents = [];
   for (const t of history) {
     const user = str(t && t.user, 1000);
@@ -335,7 +311,7 @@ async function chat(b) {
 // Baba Angrez chat / quiz screen: { contents:[{role, parts:[{text}]}] }
 // -> Gemini's own answer (the app reads it like before)
 async function ustaad(b) {
-  const list = Array.isArray(b.contents) ? b.contents.slice(-12) : [];
+  const list = Array.isArray(b.contents) ? b.contents.slice(-6) : [];
   const contents = [];
   for (const c of list) {
     const role = c && c.role === 'model' ? 'model' : 'user';
