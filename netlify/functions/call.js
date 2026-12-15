@@ -1,22 +1,23 @@
-// POST /api/call  ->  NEW: "📞 Baba Se Baat Karo" (phone call, FAST)
+// POST /api/call  ->  Baba Angrez as a loving DADA (v23, rebuilt)
 //
-// 1) NEW QUESTIONS - the ONLY Gemini call of a phone call (v19).
-//    v21: only questions about the child's own life, NEVER photo questions.
-//    The app asks while the phone is still ringing (2 requests of 5 at the
-//    same time = 10 questions) and then checks every answer by itself.
-//    Body:  { action: "new", topic, focus, count (1-10, default 5),
-//             avoid: [old questions], seed }
-//    Reply: { questions: [ { english, urdu, roman_urdu, sample,
-//             accept: [words that make an answer right], min?, max? } ] }
+// 1) CHAT - the new "📞 Baba Se Baat Karo". FREE conversation, no fixed
+//    question list. Every turn Gemini THINKS (why did the child say this?),
+//    REPLIES to the child in Urdu, TEACHES one small English thing, and asks
+//    ONE specific easy question with 2-3 options. The app sends the WHOLE
+//    call so far (memory), the child's name and the questions already asked.
+//    Body:  { action: "chat", answer, silent, name, history: [{baba, child}],
+//             asked: [old questions], topics: [recent topics], seed }
+//    Reply: { thought, urdu, roman_urdu, english, teach, ask_english,
+//             if_silent_urdu, if_silent_roman, if_silent_english,
+//             name, answered, topic }
 //
-// 2) CHECK ONE ANSWER (v20: used by "Sirf Awaz se Seekho" for every answer,
-//    and by the call only when the app's own check is not sure)
-//    Body:  { action: "check", question, sample, min?, max?, answer }
-//    Reply: { correct: true/false, english, urdu, roman_urdu }
-//           english = the right answer in simple English (max 12 words)
+// 2) TALK - "Sirf Awaz se Seekho": Baba replies to one answer of a lesson
+//    question like a dada, then asks ONE question.
+//    Body:  { action: "talk", question, answer, next, sample, name, tries, history }
+//    Reply: { answered, moved_on, name, urdu, roman_urdu, english, ask_english }
 //
-// FAST: Flash-Lite models only (never Pro), no "thinking", very short
-// answers. NEW FILE ONLY - baba.js and the other functions are not changed.
+// FAST: Flash-Lite models only (never Pro), thinking off/minimal, short JSON.
+// Same GEMINI_API_KEY as the other functions. baba.js is not changed.
 const { makeHandler, json } = require('../lib/baba');
 
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -32,7 +33,6 @@ function models() {
 }
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const num = (v) => (typeof v === 'number' && isFinite(v) ? Math.round(v) : null);
 const STRING = { type: 'STRING' };
 // per model: which thinking setting it accepts (fastest first)
 // 2.5 models: thinkingBudget 0 (no thinking). 3.x models: "minimal",
@@ -40,80 +40,169 @@ const STRING = { type: 'STRING' };
 const LEVELS = ['minimal', 'low', 'none'];
 const levelOf = new Map(); // model -> index in LEVELS
 
-const NEW_PROMPT = `You write phone-call speaking practice for Pakistani beginners.
-Baba Angrez is on a PHONE CALL with a child. There is NO picture, NO photo and
-NOTHING to see. Ask COUNT NEW, short, easy questions about the TOPIC, of the
-kind given in FOCUS, ONLY about the child's OWN life, that the child already
-knows: likes, family, friends, food, school, games, home, daily routine, dreams.
-EVERY question must contain "you" or "your" (for example "What do you eat for
-lunch?", "Who is your best friend?", "Where do you play?").
-NEVER ask about a picture or a thing the child must see: no "this / that /
-these / those", no "What colour is the shirt?", no "Which shopkeeper ...?",
-no "How many apples are there?", no "What is in the picture?". No quiz facts.
-Each question max 8 words. Use different things every time (see SEED).
-NEVER ask any question from AVOID or almost the same question.
-Do NOT ask the learner's name, age or city.
-For each question:
-english, urdu (Urdu script), roman_urdu,
-sample = a simple good English answer (max 10 words),
-accept = 8 to 25 short words or phrases; if the learner's answer contains ANY of
-them, the answer is RIGHT. Give them in English AND Roman Urdu AND Urdu script
-(for example for "Which fruit do you like?": mango, apple, banana, aam, kela, آم, کیلا).
-For open questions list many possible right answers.
-For yes/no questions give: yes, no, haan, han, ji, nahi, nahin, ہاں, جی, نہیں.
-Never put wrong answers in accept.
-If the answer is a number (how many brothers do you have), also give min and max =
-the smallest and biggest realistic number, and put the number words in accept.`;
+// ------------------------------------------------------------
+// 1) CHAT (the phone call)
+// ------------------------------------------------------------
+const CHAT_PROMPT = `You are "Baba Angrez", a loving, funny old grandfather (dada) from
+Pakistan, on a PHONE CALL with your grandchild (age 6-12, English beginner).
+This is a FREE, natural conversation, like a real dada with his pota/poti.
+There is NO picture and NOTHING to see on this call.
 
-// v21: photo / visual questions are thrown away, only questions about the child
-const VISUAL = /\b(this|that|these|those|here|there are|there is|picture|pictures|photo|photos|image|shown|show|see|look|looks|looking|which (shopkeeper|man|woman|boy|girl|person|people|shop|one)|in front)\b/i;
-const PERSONAL = /\b(you|your|yours)\b/i;
-const okForCall = (q) => !VISUAL.test(q) && PERSONAL.test(q);
+Every turn do this:
+1. thought: THINK first (one short English line): what did the child really mean?
+   Why did they say it (shy, angry, joking, did not understand, tired, happy)?
+2. React to what the child said, in Urdu, with love and a little humour. Use the
+   child's NAME ("Ali beta") if known. NEVER ask the name again if NAME is known.
+3. TEACH one small new English thing connected to the talk: first explain it in
+   Urdu, then say it in English (teach = that English sentence, max 8 words,
+   for example "I like mangoes.").
+4. Ask exactly ONE new question about the child's OWN life that is SPECIFIC,
+   with 2-3 OPTIONS, so the child can answer in ONE word.
+   Good: "Ammi ke saath dukan jao to toffee lete ho ya chips?",
+         "Tumhe kya pasand hai, aam, kela ya angoor?"
+   Bad (never): "What do you buy from the shop?" (too open), any question about a
+   picture, a colour of a thing, "which shopkeeper", "how many apples are there".
 
-const CHECK_PROMPT = `You are Baba Angrez, a strict but kind English teacher.
-You asked QUESTION. The learner answered ANSWER (speech-to-text, may be Urdu,
-Roman Urdu or English). Decide: does the answer REALLY answer the question?
-correct = true if it gives the asked information, in any language, even with
-small mistakes (any real name for a name question, any real city for "where",
-any normal hobby for "what do you like").
-correct = false if it does NOT answer the question:
-- a refusal ("nahi bataunga", "nahi btao ga", "I won't tell", "نہیں بتاؤں گا"),
-- "I don't know" / "pata nahi" / "nahi pata",
-- only a greeting or filler ("hello hello", "hi", "hmm", "ok"),
-- about something else, nonsense, or repeated words,
-- impossible (age above 100 or below 0, 1000 years, a number outside MIN-MAX).
-english: the right answer as ONE simple English sentence (max 12 words). If correct,
-use the learner's own meaning in good English. If wrong, give a good answer like SAMPLE.
-urdu: max 8 words in Urdu script, why (only if wrong; else a short praise).
-roman_urdu: the same in Roman Urdu.`;
+Rules:
+- Likes / yes / no: BOTH answers are right. On yes ask "kyun pasand hai?", on no
+  ask "kyun nahi pasand?" or move on. Never say the child is wrong for a choice.
+- Refusal ("nahi btaon ga", "nahi bataunga"): think why, then softly: "Kyun beta?
+  Sharm aa rahi hai? Koi baat nahi, main kisi ko nahi bataunga", and offer an
+  easier option question. Never repeat the same question word for word.
+- Only a greeting ("hello hello"): greet back playfully ("Hello hello! Mujhe bhi
+  hello!"), then ask your question with a sweet reason.
+- "Pata nahi": give your OWN example ("Jaise main dukan se toffee leta hoon,
+  tum kya lete ho?") and ask an easier version.
+- Silly / impossible (1000 saal): laugh kindly, say the right thing, go on.
+- SILENT = true: the child said nothing. Give your own example and ask again,
+  even simpler.
+- NEVER say "try again". Say "Shabash" only when the child really replied.
+- Do not ask anything from ASKED. Change the subject every 2-3 turns (food,
+  school, games, family, Eid, animals, weather, dreams, toys, cricket ...),
+  avoid TOPICS if possible.
+- Short: urdu max 3 short sentences.
 
-const NEW_SCHEMA = {
+Fields:
+urdu: your whole reply in Urdu script (reaction + teaching + the question).
+roman_urdu: the same in Roman Urdu.
+english: in simple English: the teach sentence + the question with its options
+  (max 25 words).
+teach: the English sentence you taught.
+ask_english: only the question (English, with options).
+if_silent_urdu / if_silent_roman / if_silent_english: what you will say if the
+  child stays silent after this question: your own example + the same question,
+  simpler.
+name: the child's first name (from NAME or from the ANSWER), else "".
+answered: true if the child gave a real, meaningful reply this turn (any choice,
+  yes or no counts), false for silence / refusal / only greeting / pata nahi.
+topic: 1-2 words, the subject of your question.`;
+
+const CHAT_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    questions: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          english: STRING,
-          urdu: STRING,
-          roman_urdu: STRING,
-          sample: STRING,
-          accept: { type: 'ARRAY', items: STRING },
-          min: { type: 'INTEGER' },
-          max: { type: 'INTEGER' },
-        },
-        required: ['english', 'urdu', 'roman_urdu', 'sample', 'accept'],
-      },
-    },
+    thought: STRING,
+    urdu: STRING,
+    roman_urdu: STRING,
+    english: STRING,
+    teach: STRING,
+    ask_english: STRING,
+    if_silent_urdu: STRING,
+    if_silent_roman: STRING,
+    if_silent_english: STRING,
+    name: STRING,
+    answered: { type: 'BOOLEAN' },
+    topic: STRING,
   },
-  required: ['questions'],
+  required: ['thought', 'urdu', 'roman_urdu', 'english', 'teach', 'ask_english',
+    'if_silent_urdu', 'if_silent_roman', 'if_silent_english', 'name', 'answered', 'topic'],
 };
 
-const CHECK_SCHEMA = {
+// never a photo / "look at this" question on the call
+const VISUAL = /\b(this|that|these|those|picture|pictures|photo|photos|image|shown|look at|can you see|do you see|which (shopkeeper|man|woman|boy|girl|person|people|shop))\b/i;
+
+async function chat(b) {
+  const history = (Array.isArray(b.history) ? b.history : [])
+    .slice(-16)
+    .map((t) => `Baba: ${str(t && t.baba, 300)}\nChild: ${str(t && t.child, 200) || '(silent)'}`)
+    .join('\n');
+  const asked = (Array.isArray(b.asked) ? b.asked : []).map((q) => str(q, 150)).filter(Boolean).slice(-30);
+  const topics = (Array.isArray(b.topics) ? b.topics : []).map((t) => str(t, 30)).filter(Boolean).slice(-6);
+  const answer = str(b.answer, 300);
+  const silent = b.silent === true || !answer;
+  const userText =
+    `NAME: ${str(b.name, 40) || '(not known yet)'}\n` +
+    `CALL SO FAR:\n${history || '(the call just started)'}\n` +
+    `ASKED: ${asked.length ? asked.join(' | ') : '(none)'}\n` +
+    `TOPICS: ${topics.length ? topics.join(', ') : '(none)'}\n` +
+    `SEED: ${Number(b.seed) || Math.floor(Math.random() * 1e6)}\n` +
+    `SILENT: ${silent}\nANSWER: ${silent ? '(nothing)' : answer}`;
+  let r = await askGemini(CHAT_PROMPT, userText, CHAT_SCHEMA, 0.9, 700, 4200);
+  if (!r.out) return json(r.status, { error: 'gemini_' + r.status });
+  const o = r.out;
+  const out = {
+    thought: str(o.thought, 200),
+    urdu: str(o.urdu, 500),
+    roman_urdu: str(o.roman_urdu, 500),
+    english: str(o.english, 300),
+    teach: str(o.teach, 120),
+    ask_english: str(o.ask_english, 200),
+    if_silent_urdu: str(o.if_silent_urdu, 400),
+    if_silent_roman: str(o.if_silent_roman, 400),
+    if_silent_english: str(o.if_silent_english, 300),
+    name: str(o.name, 40),
+    answered: o.answered === true && !silent,
+    topic: str(o.topic, 30),
+  };
+  if (!out.urdu || !out.english) return json(502, { error: 'empty_reply' });
+  if (VISUAL.test(out.ask_english)) return json(502, { error: 'photo_question' });
+  return json(200, out);
+}
+
+// ------------------------------------------------------------
+// 2) TALK (Sirf Awaz se Seekho)
+// ------------------------------------------------------------
+const TALK_PROMPT = `You are "Baba Angrez", a loving, funny old grandfather (dada) from
+Pakistan, talking on the phone with your grandchild and teaching simple English.
+Your tone: soft, warm, friendly, a little humour, like a dada with his pota/poti.
+You asked QUESTION. The child said ANSWER (speech-to-text: Urdu, Roman Urdu or English).
+FIRST reply to what the child really said (react, think, show you understood),
+THEN ask exactly ONE question at the end. Never just say "try again".
+Decide "answered": true ONLY if the child really gave the asked information
+(any language, small mistakes are fine; any real name, city, hobby, food ...).
+- answered: praise warmly ("Shabash beta!" is allowed ONLY here), one tiny friendly
+  comment about THEIR answer, then ask NEXT (the given next question). moved_on = true.
+- refusal / shy ("nahi btaon ga", "nahi bataunga", "I won't tell"): ask kindly WHY,
+  comfort them ("Kyun beta? Sharm aa rahi hai? Koi baat nahi, main tumhara dost hoon,
+  kisi ko nahi bataunga"), then ask an EASIER related question, not the same words
+  again (for a name question: "Chalo, apne dost ka naam bata do?"). moved_on = false.
+- only greeting ("hello hello"): greet back playfully ("Hello hello! Mujhe bhi hello!"),
+  give a sweet reason, ask the same thing in NEW words ("Acha ab apna naam bhi to
+  batao, main tumhe naam se bulaunga na"). moved_on = false.
+- "pata nahi" / "I don't know": help with a small hint or example (like SAMPLE),
+  then ask an easier version. moved_on = false.
+- silly / impossible / off-topic (1000 saal, nonsense): laugh kindly, explain in one
+  line, ask again in new words. moved_on = false.
+- If TRIES is 2 or more and still not answered: say lovingly it is okay, they can tell
+  later, then ask NEXT. moved_on = true.
+NEVER say Shabash / well done / very good when answered is false.
+Use the child's NAME if known. Max 2 short sentences + the question.
+urdu: your whole reply in Urdu script. roman_urdu: the same in Roman Urdu.
+english: the same reply in simple English (max 25 words).
+ask_english: only the question at the end, in English.
+name: the child's own first name if they said it in ANSWER, else "".`;
+
+const TALK_SCHEMA = {
   type: 'OBJECT',
-  properties: { correct: { type: 'BOOLEAN' }, english: STRING, urdu: STRING, roman_urdu: STRING },
-  required: ['correct', 'english', 'urdu', 'roman_urdu'],
+  properties: {
+    answered: { type: 'BOOLEAN' },
+    moved_on: { type: 'BOOLEAN' },
+    name: STRING,
+    urdu: STRING,
+    roman_urdu: STRING,
+    english: STRING,
+    ask_english: STRING,
+  },
+  required: ['answered', 'moved_on', 'name', 'urdu', 'roman_urdu', 'english', 'ask_english'],
 };
 
 function thinkingOff(model) {
@@ -192,66 +281,41 @@ async function askGemini(prompt, userText, schema, temperature, maxTokens, budge
   return { status: lastStatus === 429 || lastStatus === 504 ? lastStatus : 502 };
 }
 
-const norm = (s) => s.toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
-
-async function newQuestions(b) {
-  const avoid = (Array.isArray(b.avoid) ? b.avoid : [])
-    .map((q) => str(q, 150))
-    .filter(Boolean)
-    .slice(-40);
-  const count = Math.max(1, Math.min(10, Math.round(Number(b.count) || 5)));
-  const userText =
-    `TOPIC: ${str(b.topic, 80) || 'daily life'}\n` +
-    `FOCUS: ${str(b.focus, 150) || 'any kind'}\n` +
-    `COUNT: ${count}\n` +
-    `SEED: ${Number(b.seed) || Math.floor(Math.random() * 1e6)}\n` +
-    `AVOID:\n${avoid.length ? avoid.map((q) => '- ' + q).join('\n') : '(none)'}`;
-  const r = await askGemini(NEW_PROMPT, userText, NEW_SCHEMA, 1.0, 400 * count, 8500);
-  if (!r.out) return json(r.status, { error: 'gemini_' + r.status });
-  const seen = new Set(avoid.map(norm));
-  const questions = (Array.isArray(r.out.questions) ? r.out.questions : [])
-    .map((q) => ({
-      english: str(q && q.english, 150),
-      urdu: str(q && q.urdu, 250),
-      roman_urdu: str(q && q.roman_urdu, 250),
-      sample: str(q && q.sample, 150),
-      accept: (Array.isArray(q && q.accept) ? q.accept : [])
-        .map((w) => str(w, 40))
-        .filter(Boolean)
-        .slice(0, 40),
-      min: num(q && q.min),
-      max: num(q && q.max),
-    }))
-    .filter((q) => q.english && q.urdu && q.sample && okForCall(q.english) && !seen.has(norm(q.english)))
-    .slice(0, count);
-  if (questions.length < Math.min(3, count)) return json(502, { error: 'too_few_questions' });
-  return json(200, { questions });
-}
-
-async function checkAnswer(b) {
+async function talk(b) {
   const answer = str(b.answer, 300);
   const question = str(b.question, 200);
   if (!answer || !question) return json(400, { error: 'message_missing' });
-  const min = num(b.min);
-  const max = num(b.max);
+  const history = (Array.isArray(b.history) ? b.history : [])
+    .slice(-3)
+    .map((t) => `Baba: ${str(t && t.baba, 200)}\nChild: ${str(t && t.child, 200)}`)
+    .join('\n');
   const userText =
+    (history ? `EARLIER:\n${history}\n` : '') +
+    `NAME: ${str(b.name, 40) || '(not known)'}\n` +
     `QUESTION: ${question}\nSAMPLE: ${str(b.sample, 150)}\n` +
-    (min !== null && max !== null ? `MIN-MAX: ${min}-${max}\n` : '') +
+    `NEXT: ${str(b.next, 200)}\nTRIES: ${Math.max(0, Math.round(Number(b.tries) || 0))}\n` +
     `ANSWER: ${answer}`;
-  // short answer + no thinking = about 1-2 seconds
-  const r = await askGemini(CHECK_PROMPT, userText, CHECK_SCHEMA, 0, 120, 4000);
+  const r = await askGemini(TALK_PROMPT, userText, TALK_SCHEMA, 0.7, 350, 3300);
   if (!r.out) return json(r.status, { error: 'gemini_' + r.status });
+  const o = r.out;
+  const urdu = str(o.urdu, 400);
+  const english = str(o.english, 300);
+  if (!urdu || !english) return json(502, { error: 'empty_reply' });
   return json(200, {
-    correct: r.out.correct === true,
-    english: str(r.out.english, 150),
-    urdu: str(r.out.urdu, 150),
-    roman_urdu: str(r.out.roman_urdu, 150),
+    answered: o.answered === true,
+    moved_on: o.moved_on === true,
+    name: str(o.name, 40),
+    urdu,
+    roman_urdu: str(o.roman_urdu, 400),
+    english,
+    ask_english: str(o.ask_english, 200),
   });
 }
 
 async function call(b) {
   if (!(process.env.GEMINI_API_KEY || '').trim()) return json(503, { error: 'not_configured' });
-  return b.action === 'new' ? newQuestions(b) : checkAnswer(b);
+  if (b.action === 'talk') return talk(b);
+  return chat(b);
 }
 
 exports.handler = makeHandler(call);
