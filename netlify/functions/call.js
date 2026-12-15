@@ -1,6 +1,7 @@
 // POST /api/call  ->  NEW: "📞 Baba Se Baat Karo" (phone call, FAST)
 //
 // 1) NEW QUESTIONS - the ONLY Gemini call of a phone call (v19).
+//    v21: only questions about the child's own life, NEVER photo questions.
 //    The app asks while the phone is still ringing (2 requests of 5 at the
 //    same time = 10 questions) and then checks every answer by itself.
 //    Body:  { action: "new", topic, focus, count (1-10, default 5),
@@ -40,22 +41,34 @@ const LEVELS = ['minimal', 'low', 'none'];
 const levelOf = new Map(); // model -> index in LEVELS
 
 const NEW_PROMPT = `You write phone-call speaking practice for Pakistani beginners.
-Baba Angrez asks a child/learner COUNT NEW, short, easy questions about the TOPIC,
-of the kind given in FOCUS. Each question max 8 words, everyday life.
-Prefer questions with clear answers that can be checked with a word list.
-Use different things every time (see SEED). NEVER ask any question from AVOID
-or almost the same question. Do NOT ask the learner's name, age or city.
+Baba Angrez is on a PHONE CALL with a child. There is NO picture, NO photo and
+NOTHING to see. Ask COUNT NEW, short, easy questions about the TOPIC, of the
+kind given in FOCUS, ONLY about the child's OWN life, that the child already
+knows: likes, family, friends, food, school, games, home, daily routine, dreams.
+EVERY question must contain "you" or "your" (for example "What do you eat for
+lunch?", "Who is your best friend?", "Where do you play?").
+NEVER ask about a picture or a thing the child must see: no "this / that /
+these / those", no "What colour is the shirt?", no "Which shopkeeper ...?",
+no "How many apples are there?", no "What is in the picture?". No quiz facts.
+Each question max 8 words. Use different things every time (see SEED).
+NEVER ask any question from AVOID or almost the same question.
+Do NOT ask the learner's name, age or city.
 For each question:
 english, urdu (Urdu script), roman_urdu,
 sample = a simple good English answer (max 10 words),
 accept = 8 to 25 short words or phrases; if the learner's answer contains ANY of
 them, the answer is RIGHT. Give them in English AND Roman Urdu AND Urdu script
-(for example for "Which fruit is yellow?": banana, mango, kela, aam, کیلا, آم).
-For open questions (which fruit do you like?) list many possible right answers.
+(for example for "Which fruit do you like?": mango, apple, banana, aam, kela, آم, کیلا).
+For open questions list many possible right answers.
 For yes/no questions give: yes, no, haan, han, ji, nahi, nahin, ہاں, جی, نہیں.
 Never put wrong answers in accept.
-If the answer is a number (how many, how old, what time), also give min and max =
+If the answer is a number (how many brothers do you have), also give min and max =
 the smallest and biggest realistic number, and put the number words in accept.`;
+
+// v21: photo / visual questions are thrown away, only questions about the child
+const VISUAL = /\b(this|that|these|those|here|there are|there is|picture|pictures|photo|photos|image|shown|show|see|look|looks|looking|which (shopkeeper|man|woman|boy|girl|person|people|shop|one)|in front)\b/i;
+const PERSONAL = /\b(you|your|yours)\b/i;
+const okForCall = (q) => !VISUAL.test(q) && PERSONAL.test(q);
 
 const CHECK_PROMPT = `You are Baba Angrez, a strict but kind English teacher.
 You asked QUESTION. The learner answered ANSWER (speech-to-text, may be Urdu,
@@ -209,7 +222,7 @@ async function newQuestions(b) {
       min: num(q && q.min),
       max: num(q && q.max),
     }))
-    .filter((q) => q.english && q.urdu && q.sample && !seen.has(norm(q.english)))
+    .filter((q) => q.english && q.urdu && q.sample && okForCall(q.english) && !seen.has(norm(q.english)))
     .slice(0, count);
   if (questions.length < Math.min(3, count)) return json(502, { error: 'too_few_questions' });
   return json(200, { questions });
