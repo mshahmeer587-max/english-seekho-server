@@ -8,7 +8,8 @@
 //    Reply: { questions: [ { english, urdu, roman_urdu, sample,
 //             accept: [words that make an answer right], min?, max? } ] }
 //
-// 2) CHECK ONE ANSWER (not used by the app any more, kept for old apps)
+// 2) CHECK ONE ANSWER (v20: used by "Sirf Awaz se Seekho" for every answer,
+//    and by the call only when the app's own check is not sure)
 //    Body:  { action: "check", question, sample, min?, max?, answer }
 //    Reply: { correct: true/false, english, urdu, roman_urdu }
 //           english = the right answer in simple English (max 12 words)
@@ -58,11 +59,16 @@ the smallest and biggest realistic number, and put the number words in accept.`;
 
 const CHECK_PROMPT = `You are Baba Angrez, a strict but kind English teacher.
 You asked QUESTION. The learner answered ANSWER (speech-to-text, may be Urdu,
-Roman Urdu or English). Decide: is the answer CORRECT?
-correct = true ONLY if it really answers the question and is realistic and true-ish.
-correct = false if: it does not answer the question, it is nonsense, "I don't know",
-silence, or impossible (for example an age above 100 or below 0, 1000 years,
-a person eating 50 rotis, a number outside MIN-MAX).
+Roman Urdu or English). Decide: does the answer REALLY answer the question?
+correct = true if it gives the asked information, in any language, even with
+small mistakes (any real name for a name question, any real city for "where",
+any normal hobby for "what do you like").
+correct = false if it does NOT answer the question:
+- a refusal ("nahi bataunga", "nahi btao ga", "I won't tell", "نہیں بتاؤں گا"),
+- "I don't know" / "pata nahi" / "nahi pata",
+- only a greeting or filler ("hello hello", "hi", "hmm", "ok"),
+- about something else, nonsense, or repeated words,
+- impossible (age above 100 or below 0, 1000 years, a number outside MIN-MAX).
 english: the right answer as ONE simple English sentence (max 12 words). If correct,
 use the learner's own meaning in good English. If wrong, give a good answer like SAMPLE.
 urdu: max 8 words in Urdu script, why (only if wrong; else a short praise).
@@ -220,7 +226,7 @@ async function checkAnswer(b) {
     (min !== null && max !== null ? `MIN-MAX: ${min}-${max}\n` : '') +
     `ANSWER: ${answer}`;
   // short answer + no thinking = about 1-2 seconds
-  const r = await askGemini(CHECK_PROMPT, userText, CHECK_SCHEMA, 0.1, 120, 5000);
+  const r = await askGemini(CHECK_PROMPT, userText, CHECK_SCHEMA, 0, 120, 4000);
   if (!r.out) return json(r.status, { error: 'gemini_' + r.status });
   return json(200, {
     correct: r.out.correct === true,
