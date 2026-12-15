@@ -1,11 +1,14 @@
 // POST /api/call  ->  NEW: "📞 Baba Se Baat Karo" (phone call, FAST)
 //
-// 1) NEW QUESTIONS (asked while the phone is still ringing, so they are
-//    ready before the call starts)
-//    Body:  { action: "new", topic, avoid: [old questions], seed }
-//    Reply: { questions: [ { english, urdu, roman_urdu, sample, min?, max? } x 5 ] }
+// 1) NEW QUESTIONS - the ONLY Gemini call of a phone call (v19).
+//    The app asks while the phone is still ringing (2 requests of 5 at the
+//    same time = 10 questions) and then checks every answer by itself.
+//    Body:  { action: "new", topic, focus, count (1-10, default 5),
+//             avoid: [old questions], seed }
+//    Reply: { questions: [ { english, urdu, roman_urdu, sample,
+//             accept: [words that make an answer right], min?, max? } ] }
 //
-// 2) CHECK ONE ANSWER (right or wrong?)
+// 2) CHECK ONE ANSWER (not used by the app any more, kept for old apps)
 //    Body:  { action: "check", question, sample, min?, max?, answer }
 //    Reply: { correct: true/false, english, urdu, roman_urdu }
 //           english = the right answer in simple English (max 12 words)
@@ -36,13 +39,22 @@ const LEVELS = ['minimal', 'low', 'none'];
 const levelOf = new Map(); // model -> index in LEVELS
 
 const NEW_PROMPT = `You write phone-call speaking practice for Pakistani beginners.
-Baba Angrez asks a child/learner 5 NEW, short, easy questions about the TOPIC.
-Each question max 8 words, everyday life, answered with one short sentence.
+Baba Angrez asks a child/learner COUNT NEW, short, easy questions about the TOPIC,
+of the kind given in FOCUS. Each question max 8 words, everyday life.
+Prefer questions with clear answers that can be checked with a word list.
 Use different things every time (see SEED). NEVER ask any question from AVOID
 or almost the same question. Do NOT ask the learner's name, age or city.
-For each: english, urdu (Urdu script), roman_urdu, sample = a simple good English
-answer (max 10 words). If the answer is a number (how many, how old, what time),
-also give min and max = the smallest and biggest realistic number.`;
+For each question:
+english, urdu (Urdu script), roman_urdu,
+sample = a simple good English answer (max 10 words),
+accept = 8 to 25 short words or phrases; if the learner's answer contains ANY of
+them, the answer is RIGHT. Give them in English AND Roman Urdu AND Urdu script
+(for example for "Which fruit is yellow?": banana, mango, kela, aam, کیلا, آم).
+For open questions (which fruit do you like?) list many possible right answers.
+For yes/no questions give: yes, no, haan, han, ji, nahi, nahin, ہاں, جی, نہیں.
+Never put wrong answers in accept.
+If the answer is a number (how many, how old, what time), also give min and max =
+the smallest and biggest realistic number, and put the number words in accept.`;
 
 const CHECK_PROMPT = `You are Baba Angrez, a strict but kind English teacher.
 You asked QUESTION. The learner answered ANSWER (speech-to-text, may be Urdu,
@@ -68,10 +80,11 @@ const NEW_SCHEMA = {
           urdu: STRING,
           roman_urdu: STRING,
           sample: STRING,
+          accept: { type: 'ARRAY', items: STRING },
           min: { type: 'INTEGER' },
           max: { type: 'INTEGER' },
         },
-        required: ['english', 'urdu', 'roman_urdu', 'sample'],
+        required: ['english', 'urdu', 'roman_urdu', 'sample', 'accept'],
       },
     },
   },
@@ -167,11 +180,14 @@ async function newQuestions(b) {
     .map((q) => str(q, 150))
     .filter(Boolean)
     .slice(-40);
+  const count = Math.max(1, Math.min(10, Math.round(Number(b.count) || 5)));
   const userText =
     `TOPIC: ${str(b.topic, 80) || 'daily life'}\n` +
+    `FOCUS: ${str(b.focus, 150) || 'any kind'}\n` +
+    `COUNT: ${count}\n` +
     `SEED: ${Number(b.seed) || Math.floor(Math.random() * 1e6)}\n` +
     `AVOID:\n${avoid.length ? avoid.map((q) => '- ' + q).join('\n') : '(none)'}`;
-  const r = await askGemini(NEW_PROMPT, userText, NEW_SCHEMA, 1.0, 900, 8000);
+  const r = await askGemini(NEW_PROMPT, userText, NEW_SCHEMA, 1.0, 400 * count, 8500);
   if (!r.out) return json(r.status, { error: 'gemini_' + r.status });
   const seen = new Set(avoid.map(norm));
   const questions = (Array.isArray(r.out.questions) ? r.out.questions : [])
@@ -180,12 +196,16 @@ async function newQuestions(b) {
       urdu: str(q && q.urdu, 250),
       roman_urdu: str(q && q.roman_urdu, 250),
       sample: str(q && q.sample, 150),
+      accept: (Array.isArray(q && q.accept) ? q.accept : [])
+        .map((w) => str(w, 40))
+        .filter(Boolean)
+        .slice(0, 40),
       min: num(q && q.min),
       max: num(q && q.max),
     }))
     .filter((q) => q.english && q.urdu && q.sample && !seen.has(norm(q.english)))
-    .slice(0, 5);
-  if (questions.length < 3) return json(502, { error: 'too_few_questions' });
+    .slice(0, count);
+  if (questions.length < Math.min(3, count)) return json(502, { error: 'too_few_questions' });
   return json(200, { questions });
 }
 
